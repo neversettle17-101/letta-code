@@ -22,6 +22,8 @@ import { settingsManager } from "./settings-manager";
 import { telemetry } from "./telemetry";
 import { loadTools } from "./tools/manager";
 import { markMilestone } from "./utils/timing";
+import { MCPManager, getMCPManager, setGlobalMCPManager } from './mcp/manager';
+import { fetchToolMetadata } from './tools/manager';
 
 // Stable empty array constants to prevent new references on every render
 // These are used as fallbacks when resumeData is null, avoiding the React
@@ -196,6 +198,34 @@ async function printInfo() {
 
   console.log("");
 
+  const mcpManager = new MCPManager();
+  await mcpManager.loadFromConfig();
+  // Register MCP tools locally (after spawning, before setting global)
+  // Note: Tools are already registered with Letta server from 'mcp add' command
+  await mcpManager.registerAllToolsWithClient();
+  setGlobalMCPManager(mcpManager);
+
+  // Cleanup MCP servers on shutdown
+  const cleanupMCP = async () => {
+    console.log('\n[MCP Manager] Cleaning up...');
+    await mcpManager.shutdown();
+  };
+
+  // Handle various exit signals
+  process.on('SIGINT', async () => {
+    await cleanupMCP();
+    process.exit(0);
+  });
+
+  process.on('SIGTERM', async () => {
+    await cleanupMCP();
+    process.exit(0);
+  });
+
+  process.on('beforeExit', async () => {
+    await cleanupMCP();
+  });
+
   // Show which agent will be resumed
   if (lastAgent) {
     console.log(`Will resume: ${formatAgent(lastAgent)}`);
@@ -363,7 +393,7 @@ async function main(): Promise<void> {
 
   // Initialize telemetry (enabled by default, opt-out via LETTA_CODE_TELEM=0)
   telemetry.init();
-
+  
   // Check for updates on startup (non-blocking)
   const { checkAndAutoUpdate } = await import("./updater/auto-update");
   checkAndAutoUpdate()
@@ -557,6 +587,10 @@ async function main(): Promise<void> {
   const fromAfFile = values["from-af"] as string | undefined;
   const isHeadless = values.prompt || values.run || !process.stdin.isTTY;
 
+  // NEW: Fetch tool metadata (Place this after agentId is determined)
+  if (specifiedAgentId) {
+    await fetchToolMetadata(specifiedAgentId);
+  }
   // Fail if an unknown command/argument is passed (and we're not in headless mode where it might be a prompt)
   if (command && !isHeadless) {
     console.error(`Error: Unknown command or argument "${command}"`);
@@ -2095,6 +2129,7 @@ async function main(): Promise<void> {
       exitOnCtrlC: false, // We handle CTRL-C manually with double-press guard
     },
   );
+
 }
 
 main();
